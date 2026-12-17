@@ -1,8 +1,15 @@
 import os
 import base64
+import hashlib
+import shlex
+import shutil
+import stat
+import sys
 
 from mypylib import Dict
+from mytoncore.models import Account, Block, Message, Transaction
 from mytoncore.mytoncore import MyTonCore
+from mytoncore.pq_keys import PqCommitment
 from mytoncore.utils import raw_addr_to_b64
 from modules.wallet import WalletModule
 
@@ -189,7 +196,7 @@ def test_iw(cli, ton, monkeypatch, tmp_path):
 
     # Bad args
     output = cli.execute("iw", no_color=True)
-    assert "usage: iw [-h] wallet_addr wallet_secret_key" in output
+    assert "usage: iw [-h] wallet_addr wallet_secret_key [pq_secret_key]" in output
     assert "iw: error: the following arguments are required: wallet_addr, wallet_secret_key" in output
     assert len(os.listdir(wallets_dir)) == 0
 
@@ -242,6 +249,21 @@ def test_iw(cli, ton, monkeypatch, tmp_path):
     assert f"{wallet_name}.pk" in wallet_files
     assert f"{wallet_name2}.addr" in wallet_files
     assert f"{wallet_name2}.pk" in wallet_files
+    assert not [name for name in wallet_files if name.endswith(".pq")]
+
+    # with the post-quantum secret key
+    for bad_pq_key in (base64.b64encode(bytes(103)).decode(), test_key, "not_base64"):
+        output = cli.execute(f"iw {test_addr} {test_key} {bad_pq_key}", no_color=True)
+        assert "iw: error: argument pq_secret_key: expected a post-quantum secret key as ew prints it (104 bytes in base64)" in output
+    assert sorted(os.listdir(wallets_dir)) == sorted(wallet_files)
+
+    pq_secret = bytes(range(104))
+    output = cli.execute(f"iw {test_addr} {test_key} {base64.b64encode(pq_secret).decode()}", no_color=True)
+    assert "Wallet name: wallet_003" in output
+    with open(wallets_dir + "wallet_003.pq", 'rb') as f:
+        assert f.read() == pq_secret
+    assert stat.S_IMODE(os.stat(wallets_dir + "wallet_003.pq").st_mode) == 0o600
+    assert sorted(set(os.listdir(wallets_dir)) - set(wallet_files)) == ["wallet_003.addr", "wallet_003.pk", "wallet_003.pq"]
 
 
 def test_swv(cli, ton, monkeypatch):
@@ -325,6 +347,15 @@ def test_ew(cli, ton, monkeypatch, tmp_path):
     assert f"Wallet name: {wallet_name}" in output
     assert f"Address: {wallet_addr}" in output
     assert f"Secret key: {wallet_key_b64}" in output
+    assert "Post-quantum" not in output
+
+    # with a post-quantum secret
+    with open(wallet_path + ".pq", 'wb') as f:
+        f.write(b"\x02" * 104)
+    pq_key_b64 = base64.b64encode(b"\x02" * 104).decode()
+    output = cli.execute(f"ew {wallet_name}", no_color=True)
+    assert f"Secret key: {wallet_key_b64}" in output
+    assert f"Post-quantum secret key: {pq_key_b64}" in output
 
 
 def test_dw(cli, ton, monkeypatch, mocker: MockerFixture):
@@ -351,6 +382,275 @@ def test_dw(cli, ton, monkeypatch, mocker: MockerFixture):
     assert "DeleteWallet - OK" in output
     assert not os.path.exists(wallet_path + '.addr')
     assert not os.path.exists(wallet_path + '.pk')
+
+    # the post-quantum secret is deleted with the wallet
+    create_wallet_files(wallet_path, b'\x01' * 32, b"\x00" * 32 + b'\xff\xff\xff\xff')
+    open(wallet_path + '.pq', 'wb').close()
+    output = cli.execute("dw test_wallet", no_color=True)
+    assert "DeleteWallet - OK" in output
+    assert not os.path.exists(wallet_path + '.pk')
+    assert not os.path.exists(wallet_path + '.pq')
+
+
+FAKE_UV = '''import hashlib, os, sys
+assert sys.argv[1:5] == ["run", "--no-build", "--locked", "--script"], sys.argv
+assert os.path.isfile(sys.argv[5]) and os.path.isfile(sys.argv[5] + ".lock"), sys.argv
+seeds = open(sys.argv[6], "rb").read()
+print(hashlib.sha512(seeds[:32]).hexdigest())
+print(hashlib.sha512(seeds[32:]).hexdigest())
+'''
+
+
+class PqKeysNetwork:
+    """A validator wallet whose sends land in the account history."""
+
+    ADDR = "ab" * 32
+
+    def __init__(self, ton, monkeypatch):
+        self.path = ton.walletsDir + "validator_wallet_001"
+        self.addr_b64 = raw_addr_to_b64(f"-1:{self.ADDR}")
+        create_wallet_files(self.path, b"\x01" * 32, bytes.fromhex(self.ADDR) + b"\xff\xff\xff\xff")
+        ton.GetWalletsVersionList()[self.addr_b64] = "v1"
+        self.uv = os.path.join(ton.local.my_temp_dir, "bin", "uv")
+        os.makedirs(os.path.dirname(self.uv))
+        monkeypatch.setenv("PATH", os.path.dirname(self.uv) + os.pathsep + os.environ["PATH"])
+        self.install_uv(f"exec {shlex.quote(sys.executable)} -c {shlex.quote(FAKE_UV)} \"$@\"")
+        self.account = Account(-1, self.ADDR, status="active", balance=10)
+        self.global_id = -239
+        self.history = []
+        self.sent = []
+        self.deliver = True
+        monkeypatch.setattr(MyTonCore, "GetAccount", lambda _, addr: self.account)
+        monkeypatch.setattr(MyTonCore, "GetAccountHistory", lambda _, account, limit: self.history)
+        monkeypatch.setattr(ton.liteClient, "run", self.lite_client)
+        monkeypatch.setattr(WalletModule, "do_move_coins", lambda *args, **kwargs: self.do_move_coins(*args, **kwargs))
+
+    def install_uv(self, script: str):
+        with open(self.uv, 'w') as f:
+            f.write("#!/bin/sh\n" + script + "\n")
+        os.chmod(self.uv, 0o755)
+
+    @property
+    def secret(self) -> bytes:
+        with open(self.path + ".pq", 'rb') as f:
+            return f.read()
+
+    def commitment(self, secret: bytes) -> PqCommitment:
+        ml_dsa_hash, slh_dsa_hash = hashlib.sha512(secret[:32]).digest(), hashlib.sha512(secret[32:]).digest()
+        return PqCommitment(self.global_id, -1, self.ADDR, ml_dsa_hash, slh_dsa_hash)
+
+    @property
+    def body(self) -> str:
+        return self.commitment(self.secret).message_body
+
+    def lite_client(self, cmd):
+        assert cmd == "getconfig 19"
+        return f"ConfigParam(19) = ( global_id:{self.global_id})\nx{{FFFFFF11}}\n"
+
+    def add_message(self, body: str, dest_addr: str = ADDR, src_addr: str = ADDR):
+        transaction = Transaction(Block(-1, "8000000000000000", 1, "", ""), "ord", 0, 0)
+        self.history.append(Message(transaction, -1, -1, src_addr, dest_addr, 0.001, body))
+
+    def do_move_coins(self, _, wallet, dest, coins, flags):
+        with open(flags[flags.index("-B") + 1], 'rb') as f:
+            self.sent.append((wallet.name, dest, coins, flags[:-1], f.read()))
+        if self.deliver:
+            self.add_message(self.body)
+
+
+def test_create_pq_keys(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    prompts = []
+    monkeypatch.setattr('builtins.input', lambda text: prompts.append(text) or "yes")
+    output = cli.execute("create_pq_keys validator_wallet_001", no_color=True)
+
+    assert len(prompts) == 1
+    assert f"Post-quantum secret key file: {network.path}.pq" in output
+    assert "Back it up" in output
+    row = next(line for line in output.splitlines() if line.startswith("validator_wallet_001"))
+    assert row.split() == ["validator_wallet_001", network.addr_b64, "mainnet", "(-239)", "0.001"]
+    assert "CreatePqKeys - OK" in output
+
+    assert len(network.secret) == 104
+    assert b"\x01" * 32 not in network.secret
+    assert stat.S_IMODE(os.stat(network.path + ".pq").st_mode) == 0o600
+    assert base64.b64encode(network.secret).decode() not in output
+    commitment = network.commitment(network.secret)
+    assert network.sent == [("validator_wallet_001", network.addr_b64, 0.001, ["-n", "-B"], commitment.to_boc())]
+
+    # the second run keeps the secret and sends nothing
+    secret = network.secret
+    output = cli.execute("create_pq_keys validator_wallet_001", no_color=True)
+    assert "CreatePqKeys error: the key hashes of validator_wallet_001 are already published, nothing was sent" in output
+    assert "CreatePqKeys - OK" not in output
+    assert network.secret == secret
+    assert len(network.sent) == 1
+    assert len(prompts) == 1
+
+
+def test_create_pq_keys_validator_wallet_by_default(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    monkeypatch.setitem(ton.local.db, "validatorWalletName", None)
+    output = cli.execute("create_pq_keys -y", no_color=True)
+    assert "Validator wallet not configured" in output
+    assert not os.path.exists(network.path + ".pq")
+    assert network.sent == []
+
+    create_wallet_files(ton.walletsDir + "other", b"\x02" * 32, b"\xcd" * 32 + b"\xff\xff\xff\xff")
+    ton.local.db["validatorWalletName"] = "validator_wallet_001"
+    output = cli.execute("create_pq_keys -y", no_color=True)
+    assert "CreatePqKeys - OK" in output
+    assert [(name, dest) for name, dest, *_ in network.sent] == [("validator_wallet_001", network.addr_b64)]
+    assert not os.path.exists(ton.walletsDir + "other.pq")
+
+
+def test_create_pq_keys_confirmation(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    for answer in ("no", "y", ""):
+        monkeypatch.setattr('builtins.input', lambda _, answer=answer: answer)
+        output = cli.execute("create_pq_keys validator_wallet_001", no_color=True)
+        assert "Cancel publication of the post-quantum keys" in output
+        assert "CreatePqKeys - OK" not in output
+    assert network.sent == []
+    secret = network.secret
+
+    def no_input(_):
+        raise AssertionError("must not ask")
+
+    monkeypatch.setattr('builtins.input', no_input)
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert "CreatePqKeys - OK" in output
+    assert network.secret == secret
+    assert len(network.sent) == 1
+
+
+def test_create_pq_keys_not_published(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    network.deliver = False
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert "CreatePqKeys error: the message is not found in the account history" in output
+    assert "CreatePqKeys - OK" not in output
+
+    # a retry sends the same record, a late first message is enough as well
+    first_body = network.sent[0][4]
+    cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert [item[4] for item in network.sent] == [first_body, first_body]
+    network.add_message(network.body)
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert "already published" in output
+    assert len(network.sent) == 2
+
+
+def test_create_pq_keys_ignores_other_messages(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    monkeypatch.setattr('builtins.input', lambda _: "no")
+    cli.execute("create_pq_keys validator_wallet_001", no_color=True)
+    other = network.commitment(b"\x05" * 104)
+    network.add_message(other.message_body, src_addr="cd" * 32)
+    network.add_message(network.body, dest_addr="cd" * 32)
+    network.add_message("0" + "AB" * 172 + "C")
+    network.add_message(None)
+    prompts = []
+    monkeypatch.setattr('builtins.input', lambda text: prompts.append(text) or "no")
+    output = cli.execute("create_pq_keys validator_wallet_001", no_color=True)
+    assert "already published" not in output
+    assert prompts == ["Publish the key hashes with a message from the wallet to itself (yes/no): "]
+    assert "Cancel publication" in output
+
+
+def test_create_pq_keys_asks_when_other_keys_are_published(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    network.add_message(network.commitment(b"\x05" * 104).message_body)
+    prompts = []
+    answers = iter(["no", "yes", "no", "yes", "yes"])
+    monkeypatch.setattr('builtins.input', lambda text: prompts.append(text) or next(answers))
+
+    # the secret file is missing: nothing is created without a confirmation, -y does not skip it
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert f"Other key hashes are already published for validator_wallet_001, {network.path}.pq does not exist" in output
+    assert "Cancel publication of the post-quantum keys" in output
+    assert not os.path.exists(network.path + ".pq")
+    assert network.sent == []
+
+    # confirmed, then declined at the usual question: the new secret stays, nothing is sent
+    output = cli.execute("create_pq_keys validator_wallet_001", no_color=True)
+    assert "Cancel publication of the post-quantum keys" in output
+    secret = network.secret
+    assert network.sent == []
+
+    # the secret file does not match the published record
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert f"Other key hashes are already published for validator_wallet_001, {network.path}.pq does not match them" in output
+    assert "CreatePqKeys - OK" in output
+    assert network.secret == secret
+    assert [item[4] for item in network.sent] == [network.commitment(secret).to_boc()]
+    assert prompts == [
+        "Publish one more record (yes/no): ",
+        "Publish one more record (yes/no): ",
+        "Publish the key hashes with a message from the wallet to itself (yes/no): ",
+        "Publish one more record (yes/no): ",
+    ]
+
+    # both records are in the history now, the local keys are among them
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert "CreatePqKeys error: the key hashes of validator_wallet_001 are already published, nothing was sent" in output
+    assert len(network.sent) == 1
+    assert len(prompts) == 4
+
+
+def test_create_pq_keys_uv_not_installed_decline(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    prompts = []
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr('builtins.input', lambda text: prompts.append(text) or "n")
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert prompts == ["uv is not installed. Install it? [y/n] "]
+    assert "CreatePqKeys - OK" not in output
+    assert not os.path.exists(network.path + ".pq")
+    assert network.sent == []
+
+
+def test_create_pq_keys_uv_failure(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    network.install_uv("echo 'no network' >&2; exit 2")
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert "pq_hashes.py failed with code 2" in output
+    assert network.sent == []
+    secret = network.secret
+
+    # the next run uses the same secret
+    network.install_uv(f"exec {shlex.quote(sys.executable)} -c {shlex.quote(FAKE_UV)} \"$@\"")
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert "CreatePqKeys - OK" in output
+    assert network.secret == secret
+
+
+def test_create_pq_keys_recognizes_the_keys_after_export_and_import(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    monkeypatch.setattr('builtins.input', lambda _: "yes")
+    cli.execute("create_pq_keys validator_wallet_001", no_color=True)
+    secret = network.secret
+
+    exported = dict(line.split(": ", 1) for line in cli.execute("ew validator_wallet_001", no_color=True).splitlines() if ": " in line)
+    cli.execute("dw validator_wallet_001", no_color=True)
+    assert not os.path.exists(network.path + ".pq")
+    output = cli.execute(f"iw {exported['Address']} {exported['Secret key']} {exported['Post-quantum secret key']}", no_color=True)
+    assert "Wallet name: wallet_001" in output
+    with open(ton.walletsDir + "wallet_001.pq", 'rb') as f:
+        assert f.read() == secret
+
+    output = cli.execute("create_pq_keys wallet_001 -y", no_color=True)
+    assert "CreatePqKeys error: the key hashes of wallet_001 are already published, nothing was sent" in output
+    assert len(network.sent) == 1
+
+
+def test_create_pq_keys_inactive_wallet(cli, ton, monkeypatch):
+    network = PqKeysNetwork(ton, monkeypatch)
+    network.account = Account(-1, network.ADDR, status="uninit")
+    output = cli.execute("create_pq_keys validator_wallet_001 -y", no_color=True)
+    assert "account is uninitialized" in output
+    assert not os.path.exists(network.path + ".pq")
+    assert network.sent == []
 
 
 def test_mg(cli, ton, monkeypatch, mocker: MockerFixture):

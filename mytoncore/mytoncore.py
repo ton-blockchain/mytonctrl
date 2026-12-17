@@ -40,6 +40,7 @@ from mytoncore.output import (
 	get_int_from_dict,
 	get_item_from_dict,
 	get_key_from_dict, get_var_from_worker_output,
+	parse_int,
 )
 from mytoncore.clients import Fift, LiteClient, ValidatorConsole
 from mytoncore.models import (
@@ -578,6 +579,10 @@ class MyTonCore:
 		data = tlb_to_json(text)
 		self.SetFunctionBuffer(bname, data)
 		return data
+
+	def get_network_global_id(self) -> int:
+		result = self.liteClient.run("getconfig 19")
+		return parse_int("global_id", result)
 
 	def get_basechain_config(self) -> WorkchainConfig:
 		result = self.liteClient.run("getconfig 12")

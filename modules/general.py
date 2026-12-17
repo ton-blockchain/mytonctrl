@@ -40,6 +40,7 @@ from mypyconsole.command_parser import Annotated, Arg
 
 from mytoncore.utils import get_package_resource_path, b642hex
 from mytonctrl.utils import (
+    ensure_uv,
     timestamp2utcdatetime,
     GetColorInt,
     get_clang_major_version,
@@ -949,31 +950,8 @@ class GeneralModule(MtcModule):
 
         To pass -h or --tmp-dir to benchmark.py itself, put it after --: benchmark -- -h
         """
-        if shutil.which("uv") is None:
-            answer = input("uv is not installed. Install it? [y/n] ").strip().lower()
-            if answer == "y":
-                with tempfile.NamedTemporaryFile(prefix="uv_install_", suffix=".sh") as installer:
-                    subprocess.run(
-                        [
-                            "curl",
-                            "-LsSf",
-                            "https://astral.sh/uv/install.sh",
-                            "-o",
-                            installer.name,
-                        ],
-                        check=True,
-                    )
-                    subprocess.run(["sh", installer.name], check=True)
-                uv_local_bin = os.path.expanduser("~/.local/bin")
-                if uv_local_bin not in os.environ.get("PATH", ""):
-                    os.environ["PATH"] = (
-                        uv_local_bin + os.pathsep + os.environ.get("PATH", "")
-                    )
-                if shutil.which("uv") is None:
-                    color_print("{red}Error: uv installation failed{endc}")
-                    return
-            else:
-                return
+        if not ensure_uv():
+            return
 
         if get_service_status("validator"):
             color_print(
