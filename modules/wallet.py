@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import base64
 import os
+import secrets
 from typing import Optional, Union
 
 from modules.module import MtcModule
 from mypyconsole.mypyconsole import UsageError
 from mypylib.mypylib import color_print, print_table, parse
 from mytoncore.models import Wallet
+from mytoncore.pq_keys import SECRET_SIZE, PqCommitment, get_pq_public_key_hashes, is_pq_record, save_pq_secret
 from mytoncore.utils import wallet_v3_subwallet_id
-from mytonctrl.argtypes import TonAddress, WalletVersion, coins_amount
+from mytonctrl.argtypes import TonAddress, WalletVersion, coins_amount, pq_secret
+from mytonctrl.utils import ensure_uv
 from mypyconsole.command_parser import Annotated, Arg
 
 _Destination = Annotated[str, Arg(help="address or bookmark name")]
@@ -17,6 +20,9 @@ _CoinsAmount = Annotated[
     Union[float, str],
     Arg(type=coins_amount, help="TON amount, or all (the whole balance) / alld (the whole balance, then destroy the wallet)"),
 ]
+_PqSecret = Annotated[bytes, Arg(type=pq_secret, help="post-quantum secret key as ew prints it")]
+
+PQ_KEYS_AMOUNT = 0.001
 
 
 class WalletModule(MtcModule):
@@ -119,7 +125,7 @@ class WalletModule(MtcModule):
             table += [[wallet.name, account.status, account.balance, wallet.version, wallet.workchain, addr]]
         print_table(table)
 
-    def do_import_wallet(self, addr_b64, key):
+    def do_import_wallet(self, addr_b64, key, pq_secret_key: Optional[bytes] = None):
         addr_bytes = self.ton.addr_b64_to_bytes(addr_b64)
         pk_bytes = base64.b64decode(key)
         wallet_name = self.generate_wallet_name()
@@ -128,10 +134,17 @@ class WalletModule(MtcModule):
             file.write(addr_bytes)
         with open(wallet_path + ".pk", 'wb') as file:
             file.write(pk_bytes)
+        if pq_secret_key is not None:
+            save_pq_secret(wallet_path + ".pq", pq_secret_key)
         return wallet_name
 
-    def import_wallet(self, wallet_addr: TonAddress, wallet_secret_key: str) -> None:
-        name = self.do_import_wallet(wallet_addr, wallet_secret_key)
+    def import_wallet(
+        self,
+        wallet_addr: TonAddress,
+        wallet_secret_key: str,
+        pq_secret_key: Optional[_PqSecret] = None,
+    ) -> None:
+        name = self.do_import_wallet(wallet_addr, wallet_secret_key, pq_secret_key)
         print("Wallet name:", name)
 
     def set_wallet_version(self, wallet_addr: TonAddress, wallet_version: WalletVersion) -> None:
@@ -150,6 +163,10 @@ class WalletModule(MtcModule):
         print("Wallet name:", wallet_name)
         print("Address:", addr)
         print("Secret key:", key)
+        pq_path = self.ton.GetLocalWallet(wallet_name).pqFilePath
+        if os.path.isfile(pq_path):
+            with open(pq_path, 'rb') as file:
+                print("Post-quantum secret key:", base64.b64encode(file.read()).decode("utf-8"))
 
     def delete_wallet(self, wallet_name: str) -> None:
         if input("Are you sure you want to delete this wallet (yes/no): ") != "yes":
@@ -287,6 +304,69 @@ class WalletModule(MtcModule):
         self.do_move_coins_through_proxy(wallet, destination, amount)
         color_print("MoveCoinsThroughProxy - {green}OK{endc}")
 
+    def get_pq_records(self, wallet: Wallet, history_limit: int) -> list[str]:
+        account = self.ton.GetAccount(wallet.addrB64)
+        wallet_addr = (wallet.workchain, wallet.addr)
+        return [
+            message.body
+            for message in self.ton.GetAccountHistory(account, history_limit)
+            if message.body is not None
+            and is_pq_record(message.body)
+            and (message.src_workchain, message.src_addr) == wallet_addr
+            and (message.dest_workchain, message.dest_addr) == wallet_addr
+        ]
+
+    @staticmethod
+    def get_pq_commitment(wallet: Wallet, network_global_id: int) -> PqCommitment:
+        ml_dsa_44_hash, slh_dsa_sha2_192s_hash = get_pq_public_key_hashes(wallet.pqFilePath)
+        return PqCommitment(network_global_id, wallet.workchain, wallet.addr, ml_dsa_44_hash, slh_dsa_sha2_192s_hash)
+
+    def publish_pq_commitment(self, wallet: Wallet, commitment: PqCommitment) -> None:
+        body_path = self.local.my_temp_dir + wallet.name + "_pq-keys-body.boc"
+        with open(body_path, 'wb') as file:
+            file.write(commitment.to_boc())
+        self.do_move_coins(wallet, wallet.addrB64, PQ_KEYS_AMOUNT, flags=["-n", "-B", body_path])
+        if commitment.message_body not in self.get_pq_records(wallet, history_limit=10):
+            raise Exception("CreatePqKeys error: the message is not found in the account history")
+
+    def create_pq_keys(
+        self,
+        wallet_name: Annotated[Optional[str], Arg(help="validator wallet by default")] = None,
+        *,
+        yes: Annotated[bool, Arg("-y", help="do not ask for confirmation")] = False,
+    ) -> None:
+        wallet = self.ton.GetValidatorWallet() if wallet_name is None else self.ton.GetLocalWallet(wallet_name)
+        self.ton.check_account_active(wallet.addrB64)
+        network_global_id = self.ton.get_network_global_id()
+        if not ensure_uv():
+            return
+        records = self.get_pq_records(wallet, history_limit=100)
+        commitment = None
+        if os.path.isfile(wallet.pqFilePath):
+            commitment = self.get_pq_commitment(wallet, network_global_id)
+            if commitment.message_body in records:
+                raise Exception(f"CreatePqKeys error: the key hashes of {wallet.name} are already published, nothing was sent")
+        if records:
+            state = "does not exist" if commitment is None else "does not match them"
+            color_print(f"{{yellow}}Other key hashes are already published for {wallet.name}, {wallet.pqFilePath} {state}{{endc}}")
+            if input("Publish one more record (yes/no): ") != "yes":
+                print("Cancel publication of the post-quantum keys")
+                return
+        if commitment is None:
+            save_pq_secret(wallet.pqFilePath, secrets.token_bytes(SECRET_SIZE))
+            commitment = self.get_pq_commitment(wallet, network_global_id)
+        print("Post-quantum secret key file:", wallet.pqFilePath)
+        color_print("{yellow}Back it up: it can not be restored from the wallet secret key{endc}")
+        table = list()
+        table += [["Wallet", "Address", "Network", "Amount"]]
+        table += [[wallet.name, wallet.addrB64, f"{self.ton.GetNetworkName()} ({network_global_id})", PQ_KEYS_AMOUNT]]
+        print_table(table)
+        if not yes and input("Publish the key hashes with a message from the wallet to itself (yes/no): ") != "yes":
+            print("Cancel publication of the post-quantum keys")
+            return
+        self.publish_pq_commitment(wallet, commitment)
+        color_print("CreatePqKeys - {green}OK{endc}")
+
     def add_console_commands(self, console):
         console.add_command("nw", self.create_new_wallet)
         console.add_command("aw", self.activate_wallet)
@@ -295,5 +375,6 @@ class WalletModule(MtcModule):
         console.add_command("swv", self.set_wallet_version)
         console.add_command("ew", self.export_wallet)
         console.add_command("dw", self.delete_wallet)
+        console.add_command("create_pq_keys", self.create_pq_keys)
         console.add_command("mg", self.move_coins)
         console.add_command("mgtp", self.move_coins_through_proxy)

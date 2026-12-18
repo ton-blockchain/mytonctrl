@@ -116,7 +116,7 @@ def tlb_to_json(text: str) -> dict[str, Any]:
 
 
 def parse_int(key: str, text: str):
-    m = re.search(rf"\b{re.escape(key)}:(\d+)", text)
+    m = re.search(rf"\b{re.escape(key)}:(-?\d+)", text)
     if m is None:
         raise ValueError(f"Key {key} not found in text: {text}")
     return int(m.group(1))

@@ -4,13 +4,15 @@ import datetime
 import os
 import platform
 import pwd
+import shutil
 import subprocess
+import tempfile
 import time
 import typing
 
 import psutil
 
-from mypylib.mypylib import bcolors, parse
+from mypylib.mypylib import bcolors, color_print, parse
 
 
 def timestamp2utcdatetime(timestamp, format="%d.%m.%Y %H:%M:%S"):
@@ -62,6 +64,32 @@ def GetColorInt(data, border, logic, ending=None):
 
 def get_current_user():
     return pwd.getpwuid(os.getuid()).pw_name
+
+
+def ensure_uv() -> bool:
+    if shutil.which("uv") is not None:
+        return True
+    if input("uv is not installed. Install it? [y/n] ").strip().lower() != "y":
+        return False
+    with tempfile.NamedTemporaryFile(prefix="uv_install_", suffix=".sh") as installer:
+        subprocess.run(
+            [
+                "curl",
+                "-LsSf",
+                "https://astral.sh/uv/install.sh",
+                "-o",
+                installer.name,
+            ],
+            check=True,
+        )
+        subprocess.run(["sh", installer.name], check=True)
+    uv_local_bin = os.path.expanduser("~/.local/bin")
+    if uv_local_bin not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = uv_local_bin + os.pathsep + os.environ.get("PATH", "")
+    if shutil.which("uv") is None:
+        color_print("{red}Error: uv installation failed{endc}")
+        return False
+    return True
 
 
 def get_clang_major_version():

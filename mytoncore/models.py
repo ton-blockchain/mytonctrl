@@ -48,6 +48,7 @@ class Wallet(_HasAddress):
     def __post_init__(self):
         self.addrFilePath: str = f"{self.path}.addr"
         self.privFilePath: str = f"{self.path}.pk"
+        self.pqFilePath: str = f"{self.path}.pq"
         self.bocFilePath: str = f"{self.path}-query.boc"
 
     @classmethod
@@ -58,6 +59,8 @@ class Wallet(_HasAddress):
     def delete(self):
         os.remove(self.addrFilePath)
         os.remove(self.privFilePath)
+        if os.path.isfile(self.pqFilePath):
+            os.remove(self.pqFilePath)
 
 
 @dataclass
