@@ -3,6 +3,7 @@ import json
 import pytest
 from pytest_mock import MockerFixture
 
+from mytoncore.models import Config
 from mytoncore.mytoncore import MyTonCore
 from mytoncore.utils import hex2base64
 from modules.custom_overlays import CustomOverlayModule
@@ -153,11 +154,30 @@ def test_parse_config_unknown_node_type_raises(overlay_module):
         overlay_module.parse_config("o", {STATIC_NODE_HEX: {}})
 
 
-def test_add_custom_overlay_emits_queries_fields(cli, ton, tmp_path, monkeypatch, mocker: MockerFixture):
+def test_parse_config_quic_endpoint_on_msg_sender(overlay_module):
+    config = {STATIC_NODE_HEX: {"msg_sender": True, "msg_sender_priority": 9, "quic_ip": "192.0.2.20", "quic_port": 31020}}
+    result = overlay_module.parse_config("o", config)
+    assert result["nodes"] == [{
+        "adnl_id": hex2base64(STATIC_NODE_HEX),
+        "msg_sender": True,
+        "msg_sender_priority": 9,
+        "quic_ip": "192.0.2.20",
+        "quic_port": 31020,
+    }]
+
+
+@pytest.mark.parametrize("endpoint", [{"quic_ip": "192.0.2.20"}, {"quic_port": 31020}])
+def test_parse_config_quic_endpoint_requires_both_fields(overlay_module, endpoint):
+    config = {STATIC_NODE_HEX: {"accept_queries": True, **endpoint}}
+    with pytest.raises(Exception, match="quic_ip and quic_port must be set together"):
+        overlay_module.parse_config("o", config)
+
+
+def test_add_custom_overlay_emits_query_and_quic_fields(cli, ton, tmp_path, monkeypatch, mocker: MockerFixture):
     config = {
         "send_queries": True,
         STATIC_NODE_HEX: {"msg_sender": False},
-        "cc" * 32: {"accept_queries": True},
+        "cc" * 32: {"accept_queries": True, "quic_ip": "192.0.2.20", "quic_port": 31020},
     }
     path = _write_config(tmp_path, "queries_cfg", config)
     _mock_validator_console(mocker, ton)
@@ -169,6 +189,24 @@ def test_add_custom_overlay_emits_queries_fields(cli, ton, tmp_path, monkeypatch
     assert emitted["send_queries"] is True
     accept_node = next(n for n in emitted["nodes"] if n["adnl_id"] == hex2base64("cc" * 32))
     assert accept_node["accept_queries"] is True
+    assert accept_node["quic_ip"] == "192.0.2.20"
+    assert accept_node["quic_port"] == 31020
+
+
+@pytest.mark.parametrize("config, error", [
+    ({STATIC_NODE_HEX: {"accept_queries": True, "quic_ip": "192.0.2.20"}}, "quic_ip and quic_port must be set together"),
+    ({"@validators": True, STATIC_NODE_HEX: {"msg_sender": False, "quic_port": 31020}}, "quic_ip and quic_port must be set together"),
+    ({STATIC_NODE_HEX: {}}, "Unknown node type"),
+])
+def test_add_custom_overlay_invalid_config_is_not_saved(cli, ton, tmp_path, mocker: MockerFixture, config, error):
+    path = _write_config(tmp_path, "bad_cfg", config)
+    vc = _mock_validator_console(mocker, ton)
+
+    output = cli.execute(f"add_custom_overlay bad {path}", no_color=True)
+    assert f"Error: {error}" in output
+    assert "add_custom_overlay - OK" not in output
+    assert "bad" not in ton.get_custom_overlays()
+    vc.run.assert_not_called()
 
 
 def test_add_custom_overlay_bad_args(cli):
@@ -244,6 +282,26 @@ def test_add_custom_overlay_dynamic_validators(cli, ton, tmp_path, mocker: Mocke
     assert "add_custom_overlay - OK" in output
     assert ton.get_custom_overlays()["dyn"] == config
     vc.run.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_config", [
+    {STATIC_NODE_HEX: {"accept_queries": True, "quic_ip": "192.0.2.20"}},
+    {"@validators": True, STATIC_NODE_HEX: {"msg_sender": False, "quic_port": 31020}},
+])
+def test_deploy_custom_overlays_invalid_overlay_does_not_block_next(overlay_module, ton, monkeypatch, mocker: MockerFixture, bad_config):
+    ton.set_custom_overlay("bad", bad_config)
+    ton.set_custom_overlay("good", {STATIC_NODE_HEX: {"msg_sender": True, "msg_sender_priority": 1}})
+    vc = _mock_validator_console(mocker, ton)
+    _mock_validator_config(monkeypatch, [hex2base64(STATIC_NODE_HEX)])
+    monkeypatch.setattr(MyTonCore, "get_config_34", lambda self: Config(total_validators=0, main_validators=0, start_work_time=100, end_work_time=200, total_weight=None, validators=[]))
+    monkeypatch.setattr(MyTonCore, "get_config_36", lambda self: None)
+    add_log = mocker.spy(ton.local, "add_log")
+
+    overlay_module.deploy_custom_overlays()
+
+    added = [c.args[0] for c in vc.run.call_args_list if c.args[0].startswith("addcustomoverlay ")]
+    assert added == ["addcustomoverlay " + ton.tempDir + "/custom_overlay_good.json"]
+    assert any("Failed to deploy custom overlay bad" in c.args[0] for c in add_log.call_args_list)
 
 
 def test_list_custom_overlays(cli, ton):
