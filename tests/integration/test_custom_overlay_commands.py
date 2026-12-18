@@ -153,6 +153,25 @@ def test_parse_config_unknown_node_type_raises(overlay_module):
         overlay_module.parse_config("o", {STATIC_NODE_HEX: {}})
 
 
+def test_parse_config_quic_endpoint_on_msg_sender(overlay_module):
+    config = {STATIC_NODE_HEX: {"msg_sender": True, "msg_sender_priority": 9, "quic_ip": "192.0.2.20", "quic_port": 31020}}
+    result = overlay_module.parse_config("o", config)
+    assert result["nodes"] == [{
+        "adnl_id": hex2base64(STATIC_NODE_HEX),
+        "msg_sender": True,
+        "msg_sender_priority": 9,
+        "quic_ip": "192.0.2.20",
+        "quic_port": 31020,
+    }]
+
+
+@pytest.mark.parametrize("endpoint", [{"quic_ip": "192.0.2.20"}, {"quic_port": 31020}])
+def test_parse_config_quic_endpoint_requires_both_fields(overlay_module, endpoint):
+    config = {STATIC_NODE_HEX: {"accept_queries": True, **endpoint}}
+    with pytest.raises(Exception, match="quic_ip and quic_port must be set together"):
+        overlay_module.parse_config("o", config)
+
+
 def test_add_custom_overlay_emits_query_and_quic_fields(cli, ton, tmp_path, monkeypatch, mocker: MockerFixture):
     config = {
         "send_queries": True,
@@ -171,6 +190,22 @@ def test_add_custom_overlay_emits_query_and_quic_fields(cli, ton, tmp_path, monk
     assert accept_node["accept_queries"] is True
     assert accept_node["quic_ip"] == "192.0.2.20"
     assert accept_node["quic_port"] == 31020
+
+
+@pytest.mark.parametrize("config, error", [
+    ({STATIC_NODE_HEX: {"accept_queries": True, "quic_ip": "192.0.2.20"}}, "quic_ip and quic_port must be set together"),
+    ({"@validators": True, STATIC_NODE_HEX: {"msg_sender": False, "quic_port": 31020}}, "quic_ip and quic_port must be set together"),
+    ({STATIC_NODE_HEX: {}}, "Unknown node type"),
+])
+def test_add_custom_overlay_invalid_config_is_not_saved(cli, ton, tmp_path, mocker: MockerFixture, config, error):
+    path = _write_config(tmp_path, "bad_cfg", config)
+    vc = _mock_validator_console(mocker, ton)
+
+    output = cli.execute(f"add_custom_overlay bad {path}", no_color=True)
+    assert f"Error: {error}" in output
+    assert "add_custom_overlay - OK" not in output
+    assert "bad" not in ton.get_custom_overlays()
+    vc.run.assert_not_called()
 
 
 def test_add_custom_overlay_bad_args(cli):
