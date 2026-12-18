@@ -153,11 +153,11 @@ def test_parse_config_unknown_node_type_raises(overlay_module):
         overlay_module.parse_config("o", {STATIC_NODE_HEX: {}})
 
 
-def test_add_custom_overlay_emits_queries_fields(cli, ton, tmp_path, monkeypatch, mocker: MockerFixture):
+def test_add_custom_overlay_emits_query_and_quic_fields(cli, ton, tmp_path, monkeypatch, mocker: MockerFixture):
     config = {
         "send_queries": True,
         STATIC_NODE_HEX: {"msg_sender": False},
-        "cc" * 32: {"accept_queries": True},
+        "cc" * 32: {"accept_queries": True, "quic_ip": "192.0.2.20", "quic_port": 31020},
     }
     path = _write_config(tmp_path, "queries_cfg", config)
     _mock_validator_console(mocker, ton)
@@ -169,6 +169,8 @@ def test_add_custom_overlay_emits_queries_fields(cli, ton, tmp_path, monkeypatch
     assert emitted["send_queries"] is True
     accept_node = next(n for n in emitted["nodes"] if n["adnl_id"] == hex2base64("cc" * 32))
     assert accept_node["accept_queries"] is True
+    assert accept_node["quic_ip"] == "192.0.2.20"
+    assert accept_node["quic_port"] == 31020
 
 
 def test_add_custom_overlay_bad_args(cli):

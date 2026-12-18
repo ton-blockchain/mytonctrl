@@ -49,6 +49,9 @@ class CustomOverlayModule(MtcModule):
                         node["msg_sender_priority"] = v["msg_sender_priority"]
                 if "accept_queries" in v:
                     node["accept_queries"] = v["accept_queries"]
+                for field in ("quic_ip", "quic_port"):
+                    if field in v:
+                        node[field] = v[field]
                 result["nodes"].append(node)
         return result
 
