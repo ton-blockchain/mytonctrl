@@ -162,20 +162,23 @@ class CustomOverlayModule(MtcModule):
         for name, config in self.ton.get_custom_overlays().items():
             if name in names:
                 continue
-            if '@validators' in config:
-                new_name = name + '_elid' + str(current_el_id)
-                if new_name not in names:
-                    node_config = self.parse_config(new_name, config, current_vset)
-                    self.add_custom_overlay_to_vc(node_config)
-
-                if next_el_id != 0:
-                    new_name = name + '_elid' + str(next_el_id)
+            try:
+                if '@validators' in config:
+                    new_name = name + '_elid' + str(current_el_id)
                     if new_name not in names:
-                        node_config = self.parse_config(new_name, config, next_vset)
+                        node_config = self.parse_config(new_name, config, current_vset)
                         self.add_custom_overlay_to_vc(node_config)
-            else:
-                node_config = self.parse_config(name, config)
-                self.add_custom_overlay_to_vc(node_config)
+
+                    if next_el_id != 0:
+                        new_name = name + '_elid' + str(next_el_id)
+                        if new_name not in names:
+                            node_config = self.parse_config(new_name, config, next_vset)
+                            self.add_custom_overlay_to_vc(node_config)
+                else:
+                    node_config = self.parse_config(name, config)
+                    self.add_custom_overlay_to_vc(node_config)
+            except Exception as e:
+                self.ton.local.add_log(f"Failed to deploy custom overlay {name}: {e}", "error")
 
     def get_default_custom_overlay(self):
         if not self.ton.local.db.get('useDefaultCustomOverlays', True):
