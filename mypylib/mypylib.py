@@ -13,7 +13,6 @@ import struct
 import socket
 import platform
 import threading
-import traceback
 import subprocess
 from contextlib import contextmanager
 from types import FrameType
@@ -206,8 +205,8 @@ class MyPyClass:
 			result = False
 		return result
 
-	def add_log(self, input_text: str, mode: str = INFO) -> None:
-		self.logger.log(level_for_mode(mode), str(input_text))
+	def add_log(self, input_text: str, mode: str = INFO, *, exc_info: bool = False) -> None:
+		self.logger.log(level_for_mode(mode), str(input_text), exc_info=exc_info)
 
 	def exit(self, signum: int | None = None, frame: FrameType | None = None) -> None:
 		self.working = False
@@ -389,9 +388,7 @@ class MyPyClass:
 			else:
 				result = func(*args)
 		except Exception as err:
-			self.add_log(f"{func.__name__} error: {err}", ERROR)
-			if log_traceback:
-				self.add_log(traceback.format_exc(), ERROR)
+			self.add_log(f"{func.__name__} error: {err}", ERROR, exc_info=log_traceback)
 		return result
 
 	def start_thread(self, func: Callback, name: str | None = None, args: Sequence[Any] | None = None) -> None:
@@ -480,7 +477,14 @@ def color_print(text: str) -> None:
 	text = color_text(text)
 	print(text)
 
+def is_container() -> bool:
+	"""Identify the controller image even when a login shell drops its environment."""
+	return os.getenv("MYTONCTRL_CONTAINER") == "1" or os.path.isfile("/etc/mytonctrl-container")
+
 def run_as_root(args: list[str]) -> int:
+	# The controller and services share a single unprivileged user in the image.
+	if is_container():
+		return subprocess.call(args)
 	psys = platform.system()
 	if os.geteuid() != 0:
 		if psys == "Linux":

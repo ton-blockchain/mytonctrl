@@ -1,0 +1,15 @@
+name: Publish Docker image
+
+on:
+  push:
+    branches: [dev, master]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    uses: ./.github/workflows/docker-image-release.yml
+    with:
+      tag: ${{ github.ref_name == 'master' && 'latest' || 'dev' }}

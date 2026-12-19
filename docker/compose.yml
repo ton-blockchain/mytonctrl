@@ -1,0 +1,81 @@
+services:
+  ton-exporter:
+    image: ${MYTONCTRL_IMAGE:-ghcr.io/ton-blockchain/mytonctrl:latest}
+    # Supply the export script from the controller image without starting it.
+    user: "0:0"
+    working_dir: /
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        staged_script=$$(mktemp /scripts/.export-ton.sh.XXXXXX)
+        trap 'rm -f "$$staged_script"' EXIT
+        cp /usr/local/lib/mytonctrl/export-ton.sh "$$staged_script"
+        chmod 444 "$$staged_script"
+        mv -f "$$staged_script" /scripts/export-ton.sh
+    volumes:
+      - ton-scripts:/scripts
+    network_mode: none
+    restart: "no"
+
+  ton-binaries:
+    image: ${TON_IMAGE:?Set TON_IMAGE to a verified image reference pinned by digest}
+    # Publish artifacts only. Never run TON's docker/init.sh.
+    entrypoint: ["/bin/sh", "/scripts/export-ton.sh"]
+    environment:
+      TON_IMAGE_REF: ${TON_IMAGE}
+      TON_ARTIFACTS_SHA256: ${TON_ARTIFACTS_SHA256:?Set the independently approved TON artifact digest}
+    volumes:
+      - ton-artifacts:/ton-artifacts
+      - ton-scripts:/scripts:ro
+    depends_on:
+      ton-exporter:
+        condition: service_completed_successfully
+    restart: "no"
+
+  ton-work-init:
+    image: ${MYTONCTRL_IMAGE:-ghcr.io/ton-blockchain/mytonctrl:latest}
+    user: "0:0"
+    working_dir: /
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/opt/mytonctrl/venv/bin/python", "/usr/local/lib/mytonctrl/init-volume.py"]
+    volumes:
+      - "${TON_WORK_HOST_DIR:-ton-work}:/var/ton-work"
+    restart: "no"
+
+  mytonctrl:
+    image: ${MYTONCTRL_IMAGE:-ghcr.io/ton-blockchain/mytonctrl:latest}
+    env_file: ${MYTONCTRL_ENV_FILE:-.env}
+    environment:
+      TON_IMAGE_REF: ${TON_IMAGE}
+      TON_ARTIFACTS_SHA256: ${TON_ARTIFACTS_SHA256:?Set the independently approved TON artifact digest}
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ton-artifacts:/ton-artifacts:ro
+      # An empty host path retains the original named volume.
+      - "${TON_WORK_HOST_DIR:-ton-work}:/var/ton-work"
+    depends_on:
+      ton-binaries:
+        condition: service_completed_successfully
+      ton-work-init:
+        condition: service_completed_successfully
+    # TON advertises PUBLIC_IP and listens on the ports selected in .env.
+    network_mode: host
+    stop_grace_period: 75s
+    restart: unless-stopped
+
+volumes:
+  ton-scripts:
+    name: ${TON_SCRIPTS_VOLUME:-mytonctrl-ton-scripts}
+  ton-artifacts:
+    name: ${TON_ARTIFACTS_VOLUME:-mytonctrl-ton-artifacts}
+  ton-work:
+    name: ${TON_WORK_VOLUME:-mytonctrl-ton-work}

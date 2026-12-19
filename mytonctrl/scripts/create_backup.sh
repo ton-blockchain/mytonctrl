@@ -1,6 +1,14 @@
 dest="mytonctrl_backup_$(hostname)_$(date +%s).tar.gz"
 mtc_dir="$HOME/.local/share/mytoncore"
-user=${SUDO_USER:-$(logname)}
+is_controller_container() {
+    [ "${MYTONCTRL_CONTAINER:-}" = "1" ] || [ -f /etc/mytonctrl-container ]
+}
+
+if is_controller_container; then
+    user=$(id -un)
+else
+    user=${SUDO_USER:-$(logname)}
+fi
 ton_dir="/var/ton-work"
 db_dir=""
 keys_dir="/var/ton-work/keys"
@@ -30,7 +38,7 @@ ENDC='\033[0m'
 tmp_dir="/tmp/mytoncore/backupv2"
 trap 'rm -rf "$tmp_dir"' EXIT
 rm -rf $tmp_dir
-mkdir $tmp_dir
+mkdir -p $tmp_dir
 mkdir $tmp_dir/db
 
 cp $db_dir/config.json ${tmp_dir}/db
@@ -51,7 +59,9 @@ echo -e "${COLOR}[1/2]${ENDC} Copied files to ${tmp_dir}"
 
 tar -zcf $dest -C $tmp_dir .
 
-chown $user:$user $dest
+if ! is_controller_container; then
+	chown $user:$user $dest
+fi
 
 echo -e "${COLOR}[2/2]${ENDC} Backup successfully created in ${dest}!"
 

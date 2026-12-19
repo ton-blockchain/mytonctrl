@@ -1,0 +1,139 @@
+name: Build, verify and publish MyTonCtrl
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.image.outputs.ref }}
+      digest: ${{ steps.build.outputs.digest }}
+      archive-sha256: ${{ steps.verify.outputs.archive-sha256 }}
+    steps:
+      - name: Validate image tag
+        id: image
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ inputs.tag }}
+          LC_ALL: C
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo '::error::Invalid Docker image tag.'
+            exit 1
+          fi
+          printf 'ref=ghcr.io/%s/mytonctrl:%s\n' "${GITHUB_REPOSITORY_OWNER,,}" "$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker
+        uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          version: v29.9.0
+          daemon-config: |
+            {"features":{"containerd-snapshotter":true}}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.38.0
+          driver-opts: |
+            image=docker.io/moby/buildkit@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c
+
+      - name: Build OCI archive
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          tags: mytonctrl-release-candidate:${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/mytonctrl.oci.tar
+          provenance: mode=min
+          build-args: |
+            MYTONCTRL_COMMIT=${{ github.sha }}
+            MYTONCTRL_VERSION=${{ inputs.tag }}
+            MYTONCTRL_IMAGE_REF=${{ steps.image.outputs.ref }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ inputs.tag }}
+
+      - name: Verify both architectures without network access
+        id: verify
+        shell: bash
+        env:
+          EXPECTED_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/mytonctrl.oci.tar"
+          candidate="mytonctrl-release-candidate:$GITHUB_SHA"
+          docker image load --input "$archive"
+          test "$(docker image inspect --format '{{.Descriptor.digest}}' "$candidate")" = "$EXPECTED_DIGEST"
+          bash docker/verify-image.sh "$candidate" amd64
+          bash docker/verify-image.sh "$candidate" arm64
+          sha=$(sha256sum "$archive")
+          printf 'archive-sha256=%s\n' "${sha%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Save verified OCI archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-mytonctrl-image
+          path: ${{ runner.temp }}/mytonctrl.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Retrieve verified OCI archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-mytonctrl-image
+          path: ${{ runner.temp }}
+
+      - name: Install OCI copy tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: Publish the verified digest
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build-and-verify.outputs.image }}
+          EXPECTED_DIGEST: ${{ needs.build-and-verify.outputs.digest }}
+          ARCHIVE_SHA256: ${{ needs.build-and-verify.outputs.archive-sha256 }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          archive="$RUNNER_TEMP/mytonctrl.oci.tar"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$archive" | sha256sum --check
+          source="oci-archive:$archive"
+          digest=$(skopeo inspect --raw "$source" | sha256sum)
+          test "sha256:${digest%% *}" = "$EXPECTED_DIGEST"
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/mytonctrl-ghcr-auth.json"
+          trap 'rm -f -- "$REGISTRY_AUTH_FILE"' EXIT
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/published-digest" "$source" "docker://$IMAGE"
+          test "$(cat "$RUNNER_TEMP/published-digest")" = "$EXPECTED_DIGEST"

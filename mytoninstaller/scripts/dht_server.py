@@ -3,8 +3,10 @@ import os
 import random
 import subprocess
 import sys
+from pathlib import Path
 
 from mypylib.mypylib import ip2int
+from mytonctrl.utils import is_container
 from mytoninstaller.config import get_own_ip
 from mytoninstaller.utils import add2systemd
 
@@ -19,7 +21,7 @@ def EnableDhtServer(validator_user: str, ton_bin_dir: str, global_config_path: s
     if os.path.isfile(dht_config_path):
         raise Exception(f"DHT-Server config already exist at {dht_config_path}")
 
-    os.makedirs(tonDhtServerDir, exist_ok=True)
+    Path(tonDhtServerDir).resolve().mkdir(parents=True, exist_ok=True)
 
     cmd = "{dht_server} -C {globalConfigPath} -D {tonDhtServerDir}"
     cmd = cmd.format(dht_server=dht_server, globalConfigPath=global_config_path,
@@ -50,9 +52,9 @@ def EnableDhtServer(validator_user: str, ton_bin_dir: str, global_config_path: s
     text = json.dumps(data, indent=4)
     print(text)
 
-    # chown 1
-    args = ["chown", "-R", validator_user + ':' + validator_user, tonDhtServerDir]
-    subprocess.run(args)
+    if not is_container():
+        args = ["chown", "-R", validator_user + ':' + validator_user, tonDhtServerDir]
+        subprocess.run(args)
 
     # start DHT-Server
     args = ["systemctl", "restart", "dht-server"]

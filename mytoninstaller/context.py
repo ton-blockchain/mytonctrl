@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from mytonctrl.utils import is_container
+
 
 @dataclass(frozen=True)
 class InstallerPaths:
@@ -84,6 +86,8 @@ class InstallerContext:
 
     @property
     def mconfig_path(self) -> str:
+        if is_container():
+            return self.paths.ton_work_dir + "controller/mytoncore/mytoncore.db"
         if self.user == 'root':
             return "/usr/local/bin/mytoncore/mytoncore.db"
         return f"/home/{self.user}/.local/share/mytoncore/mytoncore.db"

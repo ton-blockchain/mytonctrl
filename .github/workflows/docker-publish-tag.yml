@@ -1,0 +1,19 @@
+name: Publish tagged Docker image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Docker image tag to publish (for example, v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    uses: ./.github/workflows/docker-image-release.yml
+    with:
+      tag: ${{ inputs.tag }}
