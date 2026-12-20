@@ -104,6 +104,11 @@
 		"ru": "Удалить локальный кошелек",
 		"zh_TW": "刪除本地錢包"
 	},
+	"create_pq_keys_cmd": {
+		"en": "Create post-quantum reserve keys for a wallet and publish their hashes",
+		"ru": "Создать резервные постквантовые ключи кошелька и опубликовать их хэши",
+		"zh_TW": "建立錢包的後量子備用金鑰並發布其雜湊值"
+	},
 	"vas_cmd": {
 		"en": "View account status",
 		"ru": "Показать статус аккаунта",

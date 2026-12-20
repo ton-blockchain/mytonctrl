@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from mypyconsole.mypyconsole import UsageError
@@ -13,6 +15,7 @@ ADNL = "AB" * 32
 ADNL_2 = "CD" * 32
 ADNL_3 = "zs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs4="
 ADDR = "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N"
+PQ_SECRET = base64.b64encode(bytes(104)).decode()
 RAW_ADDR = "-1:" + "55" * 32
 BUILTINS = {"help", "clear", "history", "exit"}
 COMMANDS = {
@@ -20,7 +23,7 @@ COMMANDS = {
     "add_custom_overlay", "add_register_collator", "add_validator_to_collation_wl", "aw",
     "benchmark", "bl", "calculate_annual_controller_percentage", "check_ef", "cl",
     "controller_update_validator_set", "controllers_list", "create_backup", "create_controllers",
-    "db", "delete_collator", "delete_custom_overlay", "delete_pool", "delete_register_collator",
+    "create_pq_keys", "db", "delete_collator", "delete_custom_overlay", "delete_pool", "delete_register_collator",
     "delete_validator_from_collation_wl", "deposit_to_controller", "deposit_to_pool",
     "disable_alert", "disable_collation_wl", "disable_mode", "download_archive_blocks", "dw",
     "el", "enable_alert", "enable_mode", "ew", "get", "get_controller_data", "get_pool_data",
@@ -112,10 +115,16 @@ FORMS = [
     ("aw w", {"wallet_name": "w", "all_": False}),
     ("aw --all", {"wallet_name": None, "all_": True}),
     ("wl", {}),
-    (f"iw {ADDR} c2VjcmV0", {"wallet_addr": ADDR, "wallet_secret_key": "c2VjcmV0"}),
+    (f"iw {ADDR} c2VjcmV0", {"wallet_addr": ADDR, "wallet_secret_key": "c2VjcmV0", "pq_secret_key": None}),
+    (f"iw {ADDR} c2VjcmV0 {PQ_SECRET}", {"wallet_addr": ADDR, "wallet_secret_key": "c2VjcmV0", "pq_secret_key": bytes(104)}),
     (f"swv {ADDR} v3", {"wallet_addr": ADDR, "wallet_version": "v3"}),
     ("ew w", {"wallet_name": "w"}),
     ("dw w", {"wallet_name": "w"}),
+    ("create_pq_keys", {"wallet_name": None, "yes": False}),
+    ("create_pq_keys -y", {"wallet_name": None, "yes": True}),
+    ("create_pq_keys w", {"wallet_name": "w", "yes": False}),
+    ("create_pq_keys w -y", {"wallet_name": "w", "yes": True}),
+    ("create_pq_keys w --yes", {"wallet_name": "w", "yes": True}),
     (f"mg w {ADDR} 10", {"wallet_name": "w", "destination": ADDR, "amount": 10.0}),
     (f"mg w {ADDR} 1.5", {"amount": 1.5}),
     (f"mg w {ADDR} all", {"amount": "all"}),

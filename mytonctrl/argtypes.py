@@ -77,6 +77,20 @@ def wallet_version(text: str) -> str:
     )
 
 
+def pq_secret(text: str) -> bytes:
+    from mytoncore.pq_keys import SECRET_SIZE
+
+    try:
+        secret = base64.b64decode(text, validate=True)
+    except ValueError:
+        secret = b""
+    if len(secret) != SECRET_SIZE:
+        raise argparse.ArgumentTypeError(
+            f"expected a post-quantum secret key as ew prints it ({SECRET_SIZE} bytes in base64)"
+        )
+    return secret
+
+
 TonAddress = Annotated[str, Arg(type=ton_address)]
 AdnlAddress = Annotated[str, Arg(type=adnl_address)]
 WalletVersion = Annotated[str, Arg(type=wallet_version)]
