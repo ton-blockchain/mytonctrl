@@ -49,17 +49,23 @@ class CustomOverlayModule(MtcModule):
                         node["msg_sender_priority"] = v["msg_sender_priority"]
                 if "accept_queries" in v:
                     node["accept_queries"] = v["accept_queries"]
+                if ("quic_ip" in v) != ("quic_port" in v):
+                    raise Exception(f"quic_ip and quic_port must be set together: {k}: {v}")
+                for field in ("quic_ip", "quic_port"):
+                    if field in v:
+                        node[field] = v[field]
                 result["nodes"].append(node)
         return result
 
     def add_custom_overlay(self, name: str, path_to_config: str) -> None:
         with open(path_to_config, 'r') as f:
             config = json.load(f)
+        node_config = self.parse_config(name, config, vset=[])
         self.ton.set_custom_overlay(name, config)
         if '@validators' in config:
             print('Dynamic overlay will be added within 1 minute')
         else:
-            result = self.add_custom_overlay_to_vc(self.parse_config(name, config))
+            result = self.add_custom_overlay_to_vc(node_config)
             if not result:
                 print('Failed to add overlay to validator console')
                 color_print("add_custom_overlay - {red}ERROR{endc}")
@@ -156,20 +162,23 @@ class CustomOverlayModule(MtcModule):
         for name, config in self.ton.get_custom_overlays().items():
             if name in names:
                 continue
-            if '@validators' in config:
-                new_name = name + '_elid' + str(current_el_id)
-                if new_name not in names:
-                    node_config = self.parse_config(new_name, config, current_vset)
-                    self.add_custom_overlay_to_vc(node_config)
-
-                if next_el_id != 0:
-                    new_name = name + '_elid' + str(next_el_id)
+            try:
+                if '@validators' in config:
+                    new_name = name + '_elid' + str(current_el_id)
                     if new_name not in names:
-                        node_config = self.parse_config(new_name, config, next_vset)
+                        node_config = self.parse_config(new_name, config, current_vset)
                         self.add_custom_overlay_to_vc(node_config)
-            else:
-                node_config = self.parse_config(name, config)
-                self.add_custom_overlay_to_vc(node_config)
+
+                    if next_el_id != 0:
+                        new_name = name + '_elid' + str(next_el_id)
+                        if new_name not in names:
+                            node_config = self.parse_config(new_name, config, next_vset)
+                            self.add_custom_overlay_to_vc(node_config)
+                else:
+                    node_config = self.parse_config(name, config)
+                    self.add_custom_overlay_to_vc(node_config)
+            except Exception as e:
+                self.ton.local.add_log(f"Failed to deploy custom overlay {name}: {e}", "error")
 
     def get_default_custom_overlay(self):
         if not self.ton.local.db.get('useDefaultCustomOverlays', True):

@@ -5,7 +5,7 @@ import re
 import pytest
 
 from mytoncore.utils import raw_addr_to_b64
-from mytonctrl.argtypes import adnl_address, coins_amount, tcp_port, ton_address, wallet_version
+from mytonctrl.argtypes import adnl_address, coins_amount, pq_secret, tcp_port, ton_address, wallet_version
 
 
 @pytest.mark.parametrize("text, expected", [("0", 0), ("8080", 8080), ("65535", 65535)])
@@ -126,6 +126,28 @@ def test_wallet_version_accepts_v1_to_v3_with_an_optional_revision(text):
 def test_wallet_version_rejects_everything_else(text):
     with pytest.raises(argparse.ArgumentTypeError, match=f"expected a wallet version v1, v2 or v3, .*got {text!r}"):
         wallet_version(text)
+
+
+def test_pq_secret_returns_the_decoded_seeds():
+    secret = bytes(range(104))
+    assert pq_secret(base64.b64encode(secret).decode()) == secret
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        base64.b64encode(bytes(103)).decode(),
+        base64.b64encode(bytes(105)).decode(),
+        base64.b64encode(bytes(32)).decode(),
+        bytes(104).hex(),
+        base64.b64encode(bytes(104)).decode()[:-1],
+        "not base64!",
+    ],
+)
+def test_pq_secret_rejects_without_repeating_the_value(text):
+    with pytest.raises(argparse.ArgumentTypeError) as error:
+        pq_secret(text)
+    assert str(error.value) == "expected a post-quantum secret key as ew prints it (104 bytes in base64)"
 
 
 def test_address_aliases_carry_the_converter():
