@@ -223,9 +223,9 @@ async def setup_network(
 
     await dht.run(StartOptions(threads=1))
     print(f"Running each node with {threads_per_node} threads")
-    for node in nodes:
-        await node.run(StartOptions(threads=threads_per_node))
-        await asyncio.sleep(3)
+    await asyncio.gather(
+        *(node.run(StartOptions(threads=threads_per_node)) for node in nodes)
+    )
 
     return network, nodes, dht
 
@@ -425,7 +425,7 @@ async def main() -> None:
     async with network:
         try:
             print("Waiting for network to stabilize...")
-            await asyncio.sleep(20)
+            await network.wait_mc_block(seqno=1)
 
             client = await nodes[0].tonlib_client()
             main_wallet = network.zerostate.main_wallet(client)
