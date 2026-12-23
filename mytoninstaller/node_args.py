@@ -19,7 +19,7 @@ def get_node_start_command():
     service = get_validator_service()
     for line in service.split('\n'):
         if line.startswith('ExecStart'):
-            return line.split('=')[1].strip()
+            return line.split('=', 1)[1].strip()
 
 def get_node_args(start_command: str | None = None):
     if start_command is None:
@@ -28,7 +28,7 @@ def get_node_args(start_command: str | None = None):
         raise Exception("Can't get node start command")
 
     result = dict() # {key: [value1, value2]}
-    node_args = start_command.split(' ')[1:]
+    node_args = start_command.split()[1:]
     key = None
     for item in node_args:
         if item.startswith('-'):
