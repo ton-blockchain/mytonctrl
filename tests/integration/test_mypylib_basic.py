@@ -1,5 +1,6 @@
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,68 @@ def test_mypyclass_save_db_syncs_local_and_disk_changes(local):
     assert local.db.config.logLevel == DEBUG
     assert local.old_db.external.source == "disk"
     assert local.old_db.config.logLevel == DEBUG
+
+
+@pytest.mark.parametrize("has_local_change", [True, False])
+def test_mypyclass_save_db_recovers_from_change_made_while_saving(local, monkeypatch, has_local_change):
+    db_path = Path(local.db_path)
+    local.db.statistics = Dict(load=0, sample=0)
+    local.save_db()
+
+    # another thread changes db in place in the middle of save_db()
+    name = "write_db" if has_local_change else "merge_three_dicts"
+    real = getattr(local, name)
+
+    def change_concurrently(*args):
+        monkeypatch.setattr(local, name, real)
+        if has_local_change:
+            local.db.statistics.load = 1  # before the file is written
+            return real(*args)
+        result = real(*args)
+        local.db.statistics.load = 1  # after the merge found nothing to write
+        return result
+
+    monkeypatch.setattr(local, name, change_concurrently)
+    if has_local_change:
+        local.db.statistics.sample = 1
+    local.save_db()
+
+    local.db.statistics.load = 2
+    local.db.statistics.sample = 2
+    local.save_db()
+
+    assert local.db.statistics == {"load": 2, "sample": 2}
+    assert json.loads(db_path.read_text())["statistics"] == {"load": 2, "sample": 2}
+
+
+@pytest.mark.parametrize("before_write", [True, False])
+def test_mypyclass_save_db_from_two_threads(local, monkeypatch, before_write):
+    db_path = Path(local.db_path)
+    real_write_db = local.write_db
+    other = threading.Thread(target=local.save_db)
+
+    def write_db_with_concurrent_save(*args):
+        monkeypatch.setattr(local, "write_db", real_write_db)
+        if not before_write:
+            real_write_db(*args)
+        local.db.second = 1
+        other.start()
+        other.join(timeout=0.5)  # times out, the other save_db() has to wait for this one
+        if before_write:
+            real_write_db(*args)
+
+    monkeypatch.setattr(local, "write_db", write_db_with_concurrent_save)
+    local.db.first = 1
+    local.save_db()
+    other.join(timeout=10)
+    assert not other.is_alive()
+
+    local.db.second = 2
+    local.save_db()
+
+    assert (local.db.first, local.db.second) == (1, 2)
+    saved = json.loads(db_path.read_text())
+    assert (saved["first"], saved["second"]) == (1, 2)
 
 
 def test_mypyclass_file_logging_writes_and_rotates(local):

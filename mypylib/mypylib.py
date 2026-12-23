@@ -74,6 +74,8 @@ class MyPyClass:
 		self.db.config = Dict()
 
 		self.old_db = Dict()
+		# reentrant: the exit() signal handler can interrupt save_db() and call it again
+		self.save_db_lock = threading.RLock()
 
 		self.my_name: str = self.get_my_name()
 		self.my_full_name: str = self.get_my_full_name()
@@ -356,11 +358,14 @@ class MyPyClass:
 			raise Exception(f"mtdp_fcfc error: {key} -> {tmp.local_item_type}, {tmp.file_item_type}, {tmp.old_file_item_type}")
 
 	def save_db(self) -> None:
-		file_data = self.read_db(self.db_path)
-		need_write_local_data = self.merge_three_dicts(self.db, file_data, self.old_db)
-		self.old_db = Dict(self.db)
-		if need_write_local_data:
-			self.write_db(self.db)
+		with self.save_db_lock:
+			file_data = self.read_db(self.db_path)
+			need_write_local_data = self.merge_three_dicts(self.db, file_data, self.old_db)
+			# old_db must hold what the file holds, other threads can change db at any moment
+			if need_write_local_data:
+				file_data = Dict(self.db)
+				self.write_db(file_data)
+			self.old_db = Dict(file_data)
 
 	def save(self) -> None:
 		self.save_db()
