@@ -203,6 +203,19 @@ ID=ubuntu
     assert 'Ubuntu' not in output
 
     res = '''
+PRETTY_NAME="Ubuntu 26.04 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+VERSION="26.04 (Resolute Raccoon)"
+VERSION_CODENAME=resolute
+ID=ubuntu
+'''
+    mock = mocker.mock_open(read_data=res)
+    monkeypatch.setattr('builtins.open', mock)
+    output = cli.run_pre_up()
+    assert 'Ubuntu' not in output
+
+    res = '''
 PRETTY_NAME="Ubuntu 20.04.4 LTS"
 NAME="Ubuntu"
 VERSION_ID="20.04"
@@ -213,7 +226,7 @@ ID=ubuntu
     mock = mocker.mock_open(read_data=res)
     monkeypatch.setattr('builtins.open', mock)
     output = cli.run_pre_up()
-    assert 'Ubuntu version must be 22.04 or 24.04. Found 20.04.' in output
+    assert 'Ubuntu version must be 22.04, 24.04 or 26.04. Found 20.04.' in output
 
     res = '''
 PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"

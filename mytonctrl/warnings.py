@@ -105,7 +105,7 @@ class WarningChecker:
     def check_ubuntu_version(self):
         distro, ver = get_os_version()
         if distro == "ubuntu":
-            if ver not in ["22.04", "24.04"]:
+            if ver not in ["22.04", "24.04", "26.04"]:
                 warning = self.local.translate("ubuntu_version_warning").format(ver)
                 self.print_warning(warning)
 

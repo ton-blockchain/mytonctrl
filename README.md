@@ -8,13 +8,14 @@ The extended documentation can be found at https://docs.ton.org/v3/documentation
 
 ## Operating Systems
 
-It is recommended to use Ubuntu 22.04 LTS or Ubuntu 24.04 LTS for using MyTonCtrl. However, the full list of tested OS is below:
+It is recommended to use Ubuntu 22.04 LTS, Ubuntu 24.04 LTS or Ubuntu 26.04 LTS for using MyTonCtrl. However, the full list of tested OS is below:
 
 | Operating System | Status        |
 |------------------|---------------|
 | Ubuntu 20.04 LTS | OK            |
 | Ubuntu 22.04 LTS | OK            |
 | Ubuntu 24.04 LTS | OK            |
+| Ubuntu 26.04 LTS | OK            |
 | Debian 10        | Deprecated    |
 | Debian 11        | OK            |
 | Debian 12        | OK            |

@@ -675,9 +675,9 @@
  		"zh_TW": "{{red}}您因上一輪效率低而被罰款 {0} TON。{{endc}}"
 	},
 	"ubuntu_version_warning": {
-		"en": "{{red}}Ubuntu version must be 22.04 or 24.04. Found {0}. {{endc}}",
-		"ru": "{{red}}Версия Ubuntu должна быть 22.04 или 24.04. Найдена {0}. {{endc}}",
-		"zh_TW": "{{red}}Ubuntu 版本必須是 22.04 或 24.04。找到 {0}。{{endc}}"
+		"en": "{{red}}Ubuntu version must be 22.04, 24.04 or 26.04. Found {0}. {{endc}}",
+		"ru": "{{red}}Версия Ubuntu должна быть 22.04, 24.04 или 26.04. Найдена {0}. {{endc}}",
+		"zh_TW": "{{red}}Ubuntu 版本必須是 22.04、24.04 或 26.04。找到 {0}。{{endc}}"
 	},
 	"node_port_warning": {
 		"en": "{{red}}Node port {0} is greater than 64535 but quic port is not set. {{endc}}",
